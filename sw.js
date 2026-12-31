@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bintang-sholat-v1.1.0';
+const CACHE_NAME = 'bintang-sholat-v1.2.0';
 const ASSETS = [
   './',
   './index.html',
@@ -10,7 +10,14 @@ const ASSETS = [
   './sl-icon.png',
   './icon-192.png',
   './icon-512.png',
-  './icon-maskable-512.png'
+  './icon-maskable-512.png',
+  './dub-belajar.mp3',
+  './dub-hadiah.mp3',
+  './dub-sahur.mp3',
+  './dub-sholat.mp3',
+  './dub-stop-hp.mp3',
+  './dub-subuh.mp3',
+  './dub-tercatat.mp3'
 ];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
