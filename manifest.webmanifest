@@ -1,0 +1,17 @@
+{
+  "name": "Bintang Sholat by Shaqila Library",
+  "short_name": "Bintang Sholat",
+  "description": "Aplikasi pengingat sholat, hafalan Juz 30, puasa, dan rutinitas keluarga 100% offline-first.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "lang": "id",
+  "theme_color": "#070a18",
+  "background_color": "#070a18",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
