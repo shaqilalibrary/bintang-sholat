@@ -1,0 +1,144 @@
+name: Build Android APK (Bintang Sholat)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'index.html'
+      - 'app.js'
+      - 'app.css'
+      - 'dub-*.mp3'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Prepare web assets and Capacitor Android project
+        run: |
+          mkdir -p www
+          cp index.html app.css app.js register-sw.js sw.js manifest.webmanifest kak3d.jpg sl-icon.png icon-192.png icon-512.png icon-maskable-512.png dub-*.mp3 www/
+          npm init -y
+          npm install @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "id.shaqilalibrary.bintangsholat",
+            "appName": "Bintang Sholat",
+            "webDir": "www",
+            "android": {
+              "backgroundColor": "#070a18",
+              "allowMixedContent": true
+            }
+          }
+          EOF
+          npx cap add android
+          npx cap sync android
+
+      - name: Apply launcher icons, Android permissions, and audio autoplay
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-pil
+          python3 - << 'PYEOF'
+          import os, shutil
+          from PIL import Image
+
+          res_dir = "android/app/src/main/res"
+          anydpi = os.path.join(res_dir, "mipmap-anydpi-v26")
+          if os.path.exists(anydpi):
+              shutil.rmtree(anydpi)
+
+          img = Image.open("icon-512.png").convert("RGBA")
+          for density, size in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)]:
+              out_dir = os.path.join(res_dir, f"mipmap-{density}")
+              os.makedirs(out_dir, exist_ok=True)
+              resized = img.resize((size, size), Image.Resampling.LANCZOS)
+              for name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                  resized.save(os.path.join(out_dir, name), "PNG")
+          PYEOF
+
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="portrait"/' "$MANIFEST"
+          sed -i '/<uses-permission android:name="android.permission.INTERNET"/a \    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />' "$MANIFEST"
+
+          MAIN_ACT="android/app/src/main/java/id/shaqilalibrary/bintangsholat/MainActivity.java"
+          mkdir -p "$(dirname "$MAIN_ACT")"
+          cat << 'EOF' > "$MAIN_ACT"
+          package id.shaqilalibrary.bintangsholat;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  if (this.bridge != null && this.bridge.getWebView() != null) {
+                      this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+                  }
+              }
+          }
+          EOF
+
+      - name: Build, zipalign, and sign Release APK
+        run: |
+          keytool -genkeypair -v \
+            -keystore bintangsholat.keystore \
+            -alias bintangsholat \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass BintangSholat2026 -keypass BintangSholat2026 \
+            -dname "CN=Shaqila Library, OU=Education, O=Shaqila Library, L=Indonesia, C=ID"
+
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          echo "Using build-tools: $BT"
+          "$BT/zipalign" -v -p 4 \
+            app/build/outputs/apk/release/app-release-unsigned.apk \
+            app-release-aligned.apk
+
+          "$BT/apksigner" sign \
+            --ks ../bintangsholat.keystore \
+            --ks-key-alias bintangsholat \
+            --ks-pass pass:BintangSholat2026 \
+            --key-pass pass:BintangSholat2026 \
+            --out ../BintangSholat-by-ShaqilaLibrary-v1.0.apk \
+            app-release-aligned.apk
+
+          "$BT/apksigner" verify --verbose ../BintangSholat-by-ShaqilaLibrary-v1.0.apk
+          ls -lh ../BintangSholat-by-ShaqilaLibrary-v1.0.apk
+
+      - name: Upload APK Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BintangSholat-by-ShaqilaLibrary-v1.0-APK
+          path: BintangSholat-by-ShaqilaLibrary-v1.0.apk
+
+      - name: Publish Signed APK to GitHub Release v1.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete v1.0 --yes 2>/dev/null || true
+          git push origin :refs/tags/v1.0 2>/dev/null || true
+          gh release create v1.0 BintangSholat-by-ShaqilaLibrary-v1.0.apk \
+            --title "Bintang Sholat by Shaqila Library v1.0 (Android APK)" \
+            --notes "File APK Android resmi **Bintang Sholat by Shaqila Library** (100% Offline-Ready, 514 Kab/Kota Indonesia, 7 Dubbing Eksklusif Kak Shaqila, Mode Gelap & Ivory Terang Signature 4.0)."
