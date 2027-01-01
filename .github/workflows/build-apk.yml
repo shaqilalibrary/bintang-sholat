@@ -52,7 +52,7 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Apply launcher icons, Android permissions, and audio autoplay
+      - name: Apply launcher icons, raw audio, native AlarmManager service, and permissions
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-pil
@@ -74,13 +74,543 @@ jobs:
                   resized.save(os.path.join(out_dir, name), "PNG")
           PYEOF
 
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="portrait"/' "$MANIFEST"
-          sed -i '/<uses-permission android:name="android.permission.INTERNET"/a \    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />' "$MANIFEST"
+          # Copy all 7 exclusive Kak Shaqila MP3s to res/raw/ for native AlarmManager playback when closed
+          RAW_DIR="android/app/src/main/res/raw"
+          mkdir -p "$RAW_DIR"
+          cp dub-sholat.mp3 "$RAW_DIR/dub_sholat.mp3"
+          cp dub-subuh.mp3 "$RAW_DIR/dub_subuh.mp3"
+          cp dub-sahur.mp3 "$RAW_DIR/dub_sahur.mp3"
+          cp dub-belajar.mp3 "$RAW_DIR/dub_belajar.mp3"
+          cp dub-stop-hp.mp3 "$RAW_DIR/dub_stop_hp.mp3"
+          cp dub-tercatat.mp3 "$RAW_DIR/dub_tercatat.mp3"
+          cp dub-hadiah.mp3 "$RAW_DIR/dub_hadiah.mp3"
 
-          MAIN_ACT="android/app/src/main/java/id/shaqilalibrary/bintangsholat/MainActivity.java"
-          mkdir -p "$(dirname "$MAIN_ACT")"
-          cat << 'EOF' > "$MAIN_ACT"
+          # Bump versionCode and versionName to 1.1
+          sed -i 's/versionCode 1/versionCode 2/' android/app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "1.1"/' android/app/build.gradle
+
+          # Update AndroidManifest.xml with exact alarm, boot, foreground service & notification permissions
+          python3 - << 'PYEOF'
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              xml = f.read()
+
+          perms = """    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />"""
+
+          xml = xml.replace(
+              '<uses-permission android:name="android.permission.INTERNET" />',
+              '<uses-permission android:name="android.permission.INTERNET" />\n' + perms
+          )
+          xml = xml.replace(
+              'android:name=".MainActivity"',
+              'android:name=".MainActivity" android:screenOrientation="portrait"'
+          )
+
+          components = """        <service
+                  android:name=".AlarmSoundService"
+                  android:exported="false"
+                  android:stopWithTask="false"
+                  android:foregroundServiceType="mediaPlayback" />
+              <receiver
+                  android:name=".AlarmReceiver"
+                  android:exported="false" />
+              <receiver
+                  android:name=".AlarmBootReceiver"
+                  android:exported="true">
+                  <intent-filter>
+                      <action android:name="android.intent.action.BOOT_COMPLETED" />
+                      <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                  </intent-filter>
+              </receiver>"""
+
+          xml = xml.replace("</application>", components + "\n    </application>")
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(xml)
+          PYEOF
+
+          PKG_DIR="android/app/src/main/java/id/shaqilalibrary/bintangsholat"
+          mkdir -p "$PKG_DIR"
+
+          cat << 'EOF' > "$PKG_DIR/AlarmScheduler.java"
+          package id.shaqilalibrary.bintangsholat;
+
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          public class AlarmScheduler {
+              private static final String PREFS = "bintang_sholat_native_alarms";
+              private static final String KEY_JSON = "alarms_json";
+              private static final String KEY_IDS = "alarm_ids";
+
+              public static void cancelAll(Context ctx) {
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  String idsStr = sp.getString(KEY_IDS, "");
+                  if (am != null && idsStr != null && !idsStr.isEmpty()) {
+                      for (String part : idsStr.split(",")) {
+                          try {
+                              int id = Integer.parseInt(part.trim());
+                              Intent i = new Intent(ctx, AlarmReceiver.class);
+                              PendingIntent pi = PendingIntent.getBroadcast(
+                                  ctx, id, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                              );
+                              am.cancel(pi);
+                          } catch (Exception ignored) {}
+                      }
+                  }
+              }
+
+              public static int scheduleAll(Context ctx, String alarmsJson) {
+                  cancelAll(ctx);
+                  SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  if (am == null || alarmsJson == null || alarmsJson.isEmpty()) {
+                      sp.edit().putString(KEY_JSON, "[]").putString(KEY_IDS, "").apply();
+                      return 0;
+                  }
+
+                  int scheduled = 0;
+                  StringBuilder idsBuilder = new StringBuilder();
+                  long now = System.currentTimeMillis();
+                  boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
+
+                  try {
+                      JSONArray arr = new JSONArray(alarmsJson);
+                      for (int idx = 0; idx < arr.length(); idx++) {
+                          JSONObject o = arr.getJSONObject(idx);
+                          long triggerAt = o.optLong("triggerAtMs", 0L);
+                          if (triggerAt <= now + 3000L) continue;
+                          int id = o.optInt("id", idx + 1);
+                          Intent intent = new Intent(ctx, AlarmReceiver.class);
+                          intent.putExtra("alarm_id", id);
+                          intent.putExtra("title", o.optString("title", "Bintang Sholat"));
+                          intent.putExtra("body", o.optString("body", "Waktunya beribadah!"));
+                          intent.putExtra("audioKey", o.optString("audioKey", "dub_sholat"));
+                          intent.putExtra("volume", (float) o.optDouble("volume", 0.95));
+
+                          PendingIntent pi = PendingIntent.getBroadcast(
+                              ctx, id, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                          );
+
+                          if (canExact) {
+                              AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerAt, pi);
+                              am.setAlarmClock(info, pi);
+                          } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                              am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                          } else {
+                              am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                          }
+
+                          if (idsBuilder.length() > 0) idsBuilder.append(",");
+                          idsBuilder.append(id);
+                          scheduled++;
+                      }
+                  } catch (Exception ignored) {}
+
+                  sp.edit().putString(KEY_JSON, alarmsJson).putString(KEY_IDS, idsBuilder.toString()).apply();
+                  return scheduled;
+              }
+
+              public static void rescheduleFromStorage(Context ctx) {
+                  SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  String saved = sp.getString(KEY_JSON, "[]");
+                  scheduleAll(ctx, saved);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > "$PKG_DIR/AlarmReceiver.java"
+          package id.shaqilalibrary.bintangsholat;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import androidx.core.content.ContextCompat;
+
+          public class AlarmReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  Intent svc = new Intent(context, AlarmSoundService.class);
+                  svc.setAction(AlarmSoundService.ACTION_START);
+                  svc.putExtra("alarm_id", intent.getIntExtra("alarm_id", 1001));
+                  svc.putExtra("title", intent.getStringExtra("title"));
+                  svc.putExtra("body", intent.getStringExtra("body"));
+                  svc.putExtra("audioKey", intent.getStringExtra("audioKey"));
+                  svc.putExtra("volume", intent.getFloatExtra("volume", 0.95f));
+                  ContextCompat.startForegroundService(context, svc);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > "$PKG_DIR/AlarmBootReceiver.java"
+          package id.shaqilalibrary.bintangsholat;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+
+          public class AlarmBootReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  String action = intent.getAction();
+                  if (Intent.ACTION_BOOT_COMPLETED.equals(action) || "android.intent.action.QUICKBOOT_POWERON".equals(action)) {
+                      AlarmScheduler.rescheduleFromStorage(context);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > "$PKG_DIR/AlarmSoundService.java"
+          package id.shaqilalibrary.bintangsholat;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.media.AudioAttributes;
+          import android.media.MediaPlayer;
+          import android.media.RingtoneManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.os.VibrationEffect;
+          import android.os.Vibrator;
+          import androidx.core.app.NotificationCompat;
+
+          public class AlarmSoundService extends Service {
+              public static final String ACTION_START = "id.shaqilalibrary.bintangsholat.ALARM_START";
+              public static final String ACTION_STOP = "id.shaqilalibrary.bintangsholat.ALARM_STOP";
+              private static final String CHANNEL_ID = "bintang_sholat_alarm_v2";
+              private static final int NOTIF_ID = 7744;
+
+              private MediaPlayer player;
+              private PowerManager.WakeLock wakeLock;
+              private Handler handler = new Handler(Looper.getMainLooper());
+              private int playCount = 0;
+
+              private final Runnable autoStop = this::stopAlarmAndSelf;
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (intent == null || ACTION_STOP.equals(intent.getAction())) {
+                      stopAlarmAndSelf();
+                      return START_NOT_STICKY;
+                  }
+
+                  String title = intent.getStringExtra("title");
+                  String body = intent.getStringExtra("body");
+                  String audioKey = intent.getStringExtra("audioKey");
+                  if (title == null || title.isEmpty()) title = "Pengingat Bintang Sholat";
+                  if (body == null || body.isEmpty()) body = "Assalamu'alaikum, waktunya beribadah!";
+                  if (audioKey == null || audioKey.isEmpty()) audioKey = "dub_sholat";
+
+                  ensureChannel();
+                  Notification notif = buildNotification(title, body);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                  } else {
+                      startForeground(NOTIF_ID, notif);
+                  }
+
+                  acquireWakeLock();
+                  vibrateOnce();
+                  playAlarmAudio(audioKey);
+                  handler.removeCallbacks(autoStop);
+                  handler.postDelayed(autoStop, 45000L);
+                  return START_NOT_STICKY;
+              }
+
+              private void ensureChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                      if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
+                          NotificationChannel ch = new NotificationChannel(
+                              CHANNEL_ID,
+                              "Alarm Sholat & Rutinitas",
+                              NotificationManager.IMPORTANCE_HIGH
+                          );
+                          ch.setDescription("Alarm sholat, sahur, bangun pagi, dan belajar Bintang Sholat.");
+                          ch.setSound(null, null);
+                          ch.enableVibration(true);
+                          ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                          nm.createNotificationChannel(ch);
+                      }
+                  }
+              }
+
+              private Notification buildNotification(String title, String body) {
+                  Intent openIntent = new Intent(this, MainActivity.class);
+                  openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  PendingIntent openPi = PendingIntent.getActivity(
+                      this, 1, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+
+                  Intent stopIntent = new Intent(this, AlarmSoundService.class);
+                  stopIntent.setAction(ACTION_STOP);
+                  PendingIntent stopPi = PendingIntent.getService(
+                      this, 2, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+
+                  return new NotificationCompat.Builder(this, CHANNEL_ID)
+                      .setSmallIcon(R.mipmap.ic_launcher)
+                      .setContentTitle(title)
+                      .setContentText(body)
+                      .setPriority(NotificationCompat.PRIORITY_MAX)
+                      .setCategory(NotificationCompat.CATEGORY_ALARM)
+                      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                      .setOngoing(true)
+                      .setAutoCancel(false)
+                      .setContentIntent(openPi)
+                      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan Alarm", stopPi)
+                      .build();
+              }
+
+              private void acquireWakeLock() {
+                  try {
+                      PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                      if (pm != null && wakeLock == null) {
+                          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BintangSholat::AlarmWakeLock");
+                          wakeLock.acquire(60000L);
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void vibrateOnce() {
+                  try {
+                      Vibrator vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                      if (vib != null && vib.hasVibrator()) {
+                          long[] pat = new long[]{0, 400, 250, 400, 250, 500};
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                              vib.vibrate(VibrationEffect.createWaveform(pat, -1));
+                          } else {
+                              vib.vibrate(pat, -1);
+                          }
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void playAlarmAudio(String audioKey) {
+                  releasePlayer();
+                  playCount = 0;
+                  try {
+                      int resId = getResources().getIdentifier(audioKey, "raw", getPackageName());
+                      Uri uri = resId != 0
+                          ? Uri.parse("android.resource://" + getPackageName() + "/" + resId)
+                          : RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+
+                      player = new MediaPlayer();
+                      player.setAudioAttributes(new AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_ALARM)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                          .build());
+                      player.setDataSource(this, uri);
+                      player.setOnCompletionListener(mp -> {
+                          playCount++;
+                          if (playCount < 3) {
+                              try {
+                                  mp.seekTo(0);
+                                  mp.start();
+                              } catch (Exception e) {
+                                  stopAlarmAndSelf();
+                              }
+                          } else {
+                              stopAlarmAndSelf();
+                          }
+                      });
+                      player.prepare();
+                      player.start();
+                  } catch (Exception e) {
+                      stopAlarmAndSelf();
+                  }
+              }
+
+              private void releasePlayer() {
+                  if (player != null) {
+                      try {
+                          if (player.isPlaying()) player.stop();
+                          player.release();
+                      } catch (Exception ignored) {}
+                      player = null;
+                  }
+              }
+
+              private void stopAlarmAndSelf() {
+                  handler.removeCallbacks(autoStop);
+                  releasePlayer();
+                  if (wakeLock != null && wakeLock.isHeld()) {
+                      try { wakeLock.release(); } catch (Exception ignored) {}
+                      wakeLock = null;
+                  }
+                  stopForeground(true);
+                  stopSelf();
+              }
+
+              @Override
+              public void onDestroy() {
+                  releasePlayer();
+                  if (wakeLock != null && wakeLock.isHeld()) {
+                      try { wakeLock.release(); } catch (Exception ignored) {}
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > "$PKG_DIR/NativeAlarmPlugin.java"
+          package id.shaqilalibrary.bintangsholat;
+
+          import android.app.AlarmManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.Settings;
+          import androidx.core.app.NotificationManagerCompat;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "NativeAlarm")
+          public class NativeAlarmPlugin extends Plugin {
+
+              @PluginMethod
+              public void syncAlarms(PluginCall call) {
+                  String json = call.getString("alarmsJson", "[]");
+                  Context ctx = getContext();
+                  int count = AlarmScheduler.scheduleAll(ctx, json);
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  boolean exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || (am != null && am.canScheduleExactAlarms());
+                  JSObject res = new JSObject();
+                  res.put("scheduled", count);
+                  res.put("exactAllowed", exact);
+                  call.resolve(res);
+              }
+
+              @PluginMethod
+              public void scheduleTestAlarm(PluginCall call) {
+                  Context ctx = getContext();
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  long triggerAt = System.currentTimeMillis() + 10000L;
+                  boolean exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || (am != null && am.canScheduleExactAlarms());
+                  if (am != null) {
+                      Intent intent = new Intent(ctx, AlarmReceiver.class);
+                      intent.putExtra("alarm_id", 99999);
+                      intent.putExtra("title", "Tes Alarm Bintang Sholat");
+                      intent.putExtra("body", "Alhamdulillah! Alarm Kak Shaqila berhasil berbunyi meski aplikasi ditutup.");
+                      intent.putExtra("audioKey", "dub_sholat");
+                      intent.putExtra("volume", 0.95f);
+                      android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(
+                          ctx, 99999, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+                      );
+                      if (exact) {
+                          AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerAt, pi);
+                          am.setAlarmClock(info, pi);
+                      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                      } else {
+                          am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                      }
+                  }
+                  JSObject res = new JSObject();
+                  res.put("triggerAtMs", triggerAt);
+                  res.put("exactAllowed", exact);
+                  call.resolve(res);
+              }
+
+              @PluginMethod
+              public void stopAlarm(PluginCall call) {
+                  Intent stop = new Intent(getContext(), AlarmSoundService.class);
+                  stop.setAction(AlarmSoundService.ACTION_STOP);
+                  getContext().startService(stop);
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void checkPermissions(PluginCall call) {
+                  Context ctx = getContext();
+                  boolean notif = NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  boolean exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || (am != null && am.canScheduleExactAlarms());
+                  JSObject res = new JSObject();
+                  res.put("notifications", notif);
+                  res.put("exactAlarm", exact);
+                  res.put("sdkInt", Build.VERSION.SDK_INT);
+                  call.resolve(res);
+              }
+
+              @PluginMethod
+              public void openExactAlarmSettings(PluginCall call) {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      try {
+                          Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                          intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          getContext().startActivity(intent);
+                      } catch (Exception ignored) {}
+                  }
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void openNotificationSettings(PluginCall call) {
+                  try {
+                      Intent intent;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                          intent.putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+                      } else {
+                          intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                          intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                      }
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(intent);
+                  } catch (Exception ignored) {}
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void openBatterySettings(PluginCall call) {
+                  try {
+                      Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(intent);
+                  } catch (Exception ignored) {}
+                  call.resolve();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > "$PKG_DIR/MainActivity.java"
           package id.shaqilalibrary.bintangsholat;
 
           import android.os.Bundle;
@@ -89,6 +619,7 @@ jobs:
           public class MainActivity extends BridgeActivity {
               @Override
               public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(NativeAlarmPlugin.class);
                   super.onCreate(savedInstanceState);
                   if (this.bridge != null && this.bridge.getWebView() != null) {
                       this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -121,24 +652,28 @@ jobs:
             --ks-key-alias bintangsholat \
             --ks-pass pass:BintangSholat2026 \
             --key-pass pass:BintangSholat2026 \
-            --out ../BintangSholat-by-ShaqilaLibrary-v1.0.apk \
+            --out ../BintangSholat-by-ShaqilaLibrary-v1.1.apk \
             app-release-aligned.apk
 
-          "$BT/apksigner" verify --verbose ../BintangSholat-by-ShaqilaLibrary-v1.0.apk
-          ls -lh ../BintangSholat-by-ShaqilaLibrary-v1.0.apk
+          "$BT/apksigner" verify --verbose ../BintangSholat-by-ShaqilaLibrary-v1.1.apk
+          ls -lh ../BintangSholat-by-ShaqilaLibrary-v1.1.apk
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BintangSholat-by-ShaqilaLibrary-v1.0-APK
-          path: BintangSholat-by-ShaqilaLibrary-v1.0.apk
+          name: BintangSholat-by-ShaqilaLibrary-v1.1-APK
+          path: BintangSholat-by-ShaqilaLibrary-v1.1.apk
 
-      - name: Publish Signed APK to GitHub Release v1.0
+      - name: Publish Signed APK to GitHub Release v1.1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete v1.0 --yes 2>/dev/null || true
-          git push origin :refs/tags/v1.0 2>/dev/null || true
-          gh release create v1.0 BintangSholat-by-ShaqilaLibrary-v1.0.apk \
-            --title "Bintang Sholat by Shaqila Library v1.0 (Android APK)" \
-            --notes "File APK Android resmi **Bintang Sholat by Shaqila Library** (100% Offline-Ready, 514 Kab/Kota Indonesia, 7 Dubbing Eksklusif Kak Shaqila, Mode Gelap & Ivory Terang Signature 4.0)."
+          gh release delete v1.1 --yes 2>/dev/null || true
+          git push origin :refs/tags/v1.1 2>/dev/null || true
+          gh release create v1.1 BintangSholat-by-ShaqilaLibrary-v1.1.apk \
+            --title "Bintang Sholat by Shaqila Library v1.1 (Alarm Native Android)" \
+            --notes "Update besar **v1.1**:
+          - **Alarm Native Android (`AlarmManager.setAlarmClock` + `AlarmSoundService`)** — tetap berbunyi dengan suara eksklusif **Kak Shaqila** meskipun aplikasi ditutup, diswipe, atau layar mati!
+          - **Auto-jadwalkan ulang** saat HP restart (`BOOT_COMPLETED`).
+          - **Pengaturan Jam Alarm lengkap** — ketuk setiap baris alarm untuk ubah jam (24 jam), offset menit sholat/sahur, hari aktif, dan pilihan suara Kak Shaqila.
+          - **Pengaturan Jam Mode Tenang** + tombol izin Alarm Tepat Waktu & Hemat Baterai."
