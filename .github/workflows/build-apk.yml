@@ -82,12 +82,14 @@ jobs:
           cp dub-sahur.mp3 "$RAW_DIR/dub_sahur.mp3"
           cp dub-belajar.mp3 "$RAW_DIR/dub_belajar.mp3"
           cp dub-stop-hp.mp3 "$RAW_DIR/dub_stop_hp.mp3"
+          cp dub-tidur.mp3 "$RAW_DIR/dub_tidur.mp3"
           cp dub-tercatat.mp3 "$RAW_DIR/dub_tercatat.mp3"
+          cp dub-hafalan-lulus.mp3 "$RAW_DIR/dub_hafalan_lulus.mp3"
           cp dub-hadiah.mp3 "$RAW_DIR/dub_hadiah.mp3"
 
-          # Bump versionCode and versionName to 1.1
-          sed -i 's/versionCode 1/versionCode 2/' android/app/build.gradle
-          sed -i 's/versionName "1.0"/versionName "1.1"/' android/app/build.gradle
+          # Bump versionCode and versionName to 1.2
+          sed -i 's/versionCode 1/versionCode 3/' android/app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "1.2"/' android/app/build.gradle
 
           # Update AndroidManifest.xml with exact alarm, boot, foreground service & notification permissions
           python3 - << 'PYEOF'
@@ -652,28 +654,28 @@ jobs:
             --ks-key-alias bintangsholat \
             --ks-pass pass:BintangSholat2026 \
             --key-pass pass:BintangSholat2026 \
-            --out ../BintangSholat-by-ShaqilaLibrary-v1.1.apk \
+            --out ../BintangSholat-by-ShaqilaLibrary-v1.2.apk \
             app-release-aligned.apk
 
-          "$BT/apksigner" verify --verbose ../BintangSholat-by-ShaqilaLibrary-v1.1.apk
-          ls -lh ../BintangSholat-by-ShaqilaLibrary-v1.1.apk
+          "$BT/apksigner" verify --verbose ../BintangSholat-by-ShaqilaLibrary-v1.2.apk
+          ls -lh ../BintangSholat-by-ShaqilaLibrary-v1.2.apk
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BintangSholat-by-ShaqilaLibrary-v1.1-APK
-          path: BintangSholat-by-ShaqilaLibrary-v1.1.apk
+          name: BintangSholat-by-ShaqilaLibrary-v1.2-APK
+          path: BintangSholat-by-ShaqilaLibrary-v1.2.apk
 
-      - name: Publish Signed APK to GitHub Release v1.1
+      - name: Publish Signed APK to GitHub Release v1.2
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete v1.1 --yes 2>/dev/null || true
-          git push origin :refs/tags/v1.1 2>/dev/null || true
-          gh release create v1.1 BintangSholat-by-ShaqilaLibrary-v1.1.apk \
-            --title "Bintang Sholat by Shaqila Library v1.1 (Alarm Native Android)" \
-            --notes "Update besar **v1.1**:
-          - **Alarm Native Android (`AlarmManager.setAlarmClock` + `AlarmSoundService`)** — tetap berbunyi dengan suara eksklusif **Kak Shaqila** meskipun aplikasi ditutup, diswipe, atau layar mati!
-          - **Auto-jadwalkan ulang** saat HP restart (`BOOT_COMPLETED`).
-          - **Pengaturan Jam Alarm lengkap** — ketuk setiap baris alarm untuk ubah jam (24 jam), offset menit sholat/sahur, hari aktif, dan pilihan suara Kak Shaqila.
-          - **Pengaturan Jam Mode Tenang** + tombol izin Alarm Tepat Waktu & Hemat Baterai."
+          gh release delete v1.2 --yes 2>/dev/null || true
+          git push origin :refs/tags/v1.2 2>/dev/null || true
+          gh release create v1.2 BintangSholat-by-ShaqilaLibrary-v1.2.apk \
+            --title "Bintang Sholat by Shaqila Library v1.2 (Final Android APK)" \
+            --notes "Rilis Final **v1.2**:
+          - **Alarm Native Android (`AlarmManager.setAlarmClock` + `AlarmSoundService` + `BootReceiver`)** — tetap berbunyi meski aplikasi ditutup/diswipe/layar mati/HP restart!
+          - **9 Audio Dubbing Eksklusif Kak Shaqila (`Fola`)** dengan dentingan intro lembut + backsound hangat (`-14 LUFS`): Sholat, Subuh/Bangun Pagi, Sahur, Belajar, Berhenti Main HP, Doa Sebelum Tidur, Sholat Tercatat, Hafalan Lulus, & Hadiah Tercapai.
+          - **Tes Alarm 10 Detik**, input jam ketik `HH:MM` + rekomendasi cepat, Tips Baterai Android, & Panduan Penggunaan Singkat.
+          - **Jam Real-Time (`WIB/WITA/WIT`)**, **Unggah Foto Anak**, **Auto-Refresh Tengah Malam**, **514 Kab/Kota Indonesia**, **PIN 6 Angka Bebas**, **Panggilan Orang Tua Custom**, & **Mode Gelap + Ivory Terang Signature 4.0**."
